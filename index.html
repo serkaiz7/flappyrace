@@ -3,111 +3,178 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Flappy LAN Race (P2P)</title>
+    <title>Flappy Race: LAN/P2P Edition</title>
     <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
     <style>
-        body { margin: 0; background: #70c5ce; font-family: 'Courier New', Courier, monospace; overflow: hidden; text-align: center; }
-        canvas { background: #70c5ce; border: 4px solid #fff; display: block; margin: 10px auto; touch-action: none; }
-        #ui { color: white; padding: 10px; }
-        .btn { background: #e67e22; border: none; color: white; padding: 10px 20px; cursor: pointer; font-size: 16px; border-radius: 5px; }
-        #peer-id-display { font-weight: bold; color: #2c3e50; }
+        body { margin: 0; background: #70c5ce; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; display: flex; flex-direction: column; align-items: center; }
+        #menu { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: flex; flex-direction: column; align-items: center; justify-content: center; color: white; z-index: 10; text-align: center; }
+        canvas { background: #70c5ce; border: 4px solid #fff; display: block; touch-action: none; margin-top: 20px; }
+        .controls { background: white; padding: 20px; border-radius: 10px; color: #333; width: 300px; }
+        button { background: #e67e22; border: none; color: white; padding: 10px 20px; cursor: pointer; font-size: 16px; border-radius: 5px; font-weight: bold; margin: 5px; }
+        button:disabled { background: #95a5a6; }
+        input { padding: 10px; border: 1px solid #ccc; border-radius: 5px; width: 80%; margin-bottom: 10px; }
+        #countdown { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 100px; color: white; text-shadow: 4px 4px #000; pointer-events: none; display: none; z-index: 5; }
+        #status-bar { color: white; background: rgba(0,0,0,0.3); padding: 5px 15px; border-radius: 20px; margin-top: 10px; }
     </style>
 </head>
 <body>
 
-<div id="ui">
-    <h2>FLAPPY RACE</h2>
-    <div id="setup">
-        <p>Your ID: <span id="peer-id-display">Connecting...</span></p>
-        <input type="text" id="join-id" placeholder="Enter Host ID">
-        <button class="btn" onclick="joinRoom()">Join Race</button>
-        <p><small>Give your ID to friends to host, or enter theirs to join.</small></p>
+<div id="countdown">3</div>
+
+<div id="menu">
+    <h1>FLAPPY RACE</h1>
+    <div class="controls">
+        <p><strong>Step 1:</strong> Share your ID to Host</p>
+        <p id="my-id" style="color: #e67e22; font-weight: bold;">Connecting...</p>
+        <hr>
+        <p><strong>Step 2:</strong> Join a Friend</p>
+        <input type="text" id="join-id" placeholder="Paste Host ID Here">
+        <button onclick="joinGame()">Join Game</button>
+        <hr>
+        <div id="lobby-info">
+            <p>Players in Lobby: <span id="player-count">1</span>/5</p>
+            <button id="start-btn" onclick="hostStartGame()" disabled>Start Game (Host Only)</button>
+        </div>
     </div>
 </div>
+
+<div id="status-bar">Waiting for players...</div>
 <canvas id="gameCanvas" width="600" height="400"></canvas>
 
 <script>
     const canvas = document.getElementById('gameCanvas');
     const ctx = canvas.getContext('2d');
-    const peerIdDisplay = document.getElementById('peer-id-display');
-    const joinInput = document.getElementById('join-id');
+    const myIdTag = document.getElementById('my-id');
+    const startBtn = document.getElementById('start-btn');
+    const countdownTag = document.getElementById('countdown');
+    const statusText = document.getElementById('status-bar');
 
     let peer = new Peer();
     let connections = [];
     let isHost = false;
+    let gameState = "LOBBY"; // LOBBY, COUNTDOWN, PLAYING, FINISHED
     
-    // Game State
+    // Game Physics
     let bird = { y: 200, vel: 0, dist: 0, dead: false, color: 'yellow' };
-    let others = {}; // Store other players' data
+    let others = {};
     let pipes = [];
     const gravity = 0.4;
     const jump = -6;
 
-    // 1. PeerJS Connection Handling
+    // --- 1. NETWORK LOGIC ---
+
     peer.on('open', (id) => {
-        peerIdDisplay.innerText = id;
+        myIdTag.innerText = id;
     });
 
-    // Hosting Logic
+    // Hosting: Someone connects to us
     peer.on('connection', (conn) => {
         isHost = true;
-        setupConn(conn);
-        // Generate pipes for everyone if first person joins
-        if (pipes.length === 0) generatePipes();
+        startBtn.disabled = false;
+        setupConnection(conn);
     });
 
-    // Joining Logic
-    function joinRoom() {
-        const id = joinInput.value;
-        const conn = peer.connect(id);
-        setupConn(conn);
+    // Joining: We connect to someone
+    function joinGame() {
+        const targetId = document.getElementById('join-id').value;
+        if (!targetId) return alert("Enter an ID!");
+        const conn = peer.connect(targetId);
+        setupConnection(conn);
     }
 
-    function setupConn(conn) {
+    function setupConnection(conn) {
         conn.on('open', () => {
             connections.push(conn);
-            document.getElementById('setup').style.display = 'none';
-            // If we join, we need the pipes from the host
-            if (pipes.length > 0) conn.send({type: 'map', pipes: pipes});
+            statusText.innerText = "Connected to players!";
+            document.getElementById('player-count').innerText = connections.length + 1;
         });
 
         conn.on('data', (data) => {
-            if (data.type === 'update') {
-                others[data.id] = data;
-            } else if (data.type === 'map') {
-                pipes = data.pipes;
-                document.getElementById('setup').style.display = 'none';
-            }
+            if (data.type === 'update') others[data.id] = data;
+            if (data.type === 'sync_map') pipes = data.pipes;
+            if (data.type === 'start_countdown') runCountdown();
+            if (data.type === 'restart') resetClient();
         });
     }
 
-    function generatePipes() {
+    // --- 2. GAME FUNCTIONS ---
+
+    function hostStartGame() {
+        if (!isHost) return;
+        // Generate the course
+        const seed = [];
         for (let i = 0; i < 100; i++) {
-            pipes.push({ x: 400 + (i * 250), h: Math.floor(Math.random() * 150) + 50 });
+            seed.push({ x: 500 + (i * 300), h: Math.floor(Math.random() * 180) + 40 });
         }
-        // Send map to all connected players
-        connections.forEach(c => c.send({type: 'map', pipes: pipes}));
+        pipes = seed;
+        // Send map and start command to all
+        connections.forEach(c => {
+            c.send({ type: 'sync_map', pipes: seed });
+            c.send({ type: 'start_countdown' });
+        });
+        runCountdown();
     }
 
-    // 2. Game Loop
+    function runCountdown() {
+        document.getElementById('menu').style.display = 'none';
+        gameState = "COUNTDOWN";
+        let count = 3;
+        countdownTag.style.display = 'block';
+        countdownTag.innerText = count;
+
+        let timer = setInterval(() => {
+            count--;
+            if (count <= 0) {
+                clearInterval(timer);
+                countdownTag.style.display = 'none';
+                gameState = "PLAYING";
+                statusText.innerText = "RACE STARTED!";
+            } else {
+                countdownTag.innerText = count;
+            }
+        }, 1000);
+    }
+
+    function resetClient() {
+        bird = { y: 200, vel: 0, dist: 0, dead: false, color: 'yellow' };
+        others = {};
+        gameState = "LOBBY";
+        document.getElementById('menu').style.display = 'flex';
+        statusText.innerText = "Game Reset by Host";
+    }
+
+    // Restart logic (Host triggers this)
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'KeyR' && isHost) {
+            connections.forEach(c => c.send({ type: 'restart' }));
+            resetClient();
+        }
+    });
+
+    // --- 3. THE LOOP ---
+
     function update() {
-        if (pipes.length > 0 && !bird.dead) {
-            bird.vel += gravity;
-            bird.y += bird.vel;
-            bird.dist += 3;
+        if (gameState === "PLAYING") {
+            if (!bird.dead) {
+                bird.vel += gravity;
+                bird.y += bird.vel;
+                bird.dist += 3;
 
-            // Simple Collision
-            pipes.forEach(p => {
-                let px = p.x - bird.dist;
-                if (px < 50 && px > 10) {
-                    if (bird.y < p.h || bird.y > p.h + 120) bird.dead = true;
-                }
-            });
-            if (bird.y > 400 || bird.y < 0) bird.dead = true;
+                // Collision
+                pipes.forEach(p => {
+                    let px = p.x - bird.dist;
+                    if (px < 50 && px > 10) {
+                        if (bird.y < p.h || bird.y > p.h + 130) bird.dead = true;
+                    }
+                });
+                if (bird.y > 400 || bird.y < 0) bird.dead = true;
 
-            // Broadcast position
-            const packet = { type: 'update', id: peer.id, y: bird.y, dist: bird.dist, dead: bird.dead, color: 'cyan' };
-            connections.forEach(c => c.send(packet));
+                // Send position to others
+                const myData = { type: 'update', id: peer.id, y: bird.y, dist: bird.dist, dead: bird.dead, color: 'cyan' };
+                connections.forEach(c => c.send(myData));
+            } else {
+                statusText.innerText = "You Crashed! Waiting for others...";
+            }
         }
         draw();
         requestAnimationFrame(update);
@@ -120,36 +187,34 @@
         ctx.fillStyle = "#27ae60";
         pipes.forEach(p => {
             let px = p.x - bird.dist;
-            if (px > -50 && px < 600) {
-                ctx.fillRect(px, 0, 40, p.h);
-                ctx.fillRect(px, p.h + 120, 40, 400);
+            if (px > -60 && px < 600) {
+                ctx.fillRect(px, 0, 50, p.h); // Top
+                ctx.fillRect(px, p.h + 130, 50, 400); // Bottom
             }
         });
 
-        // Draw You
-        ctx.fillStyle = bird.dead ? "red" : "yellow";
-        ctx.fillRect(50, bird.y, 25, 25);
-
-        // Draw Others
+        // Draw Opponents
         Object.values(others).forEach(p => {
             ctx.globalAlpha = 0.5;
             ctx.fillStyle = p.color;
-            ctx.fillRect(50 + (p.dist - bird.dist), p.y, 25, 25);
+            ctx.fillRect(50 + (p.dist - bird.dist), p.y, 30, 30);
             ctx.globalAlpha = 1.0;
         });
 
-        if (bird.dist > 25000) { // Win at end of 100 pipes
-            ctx.fillStyle = "white";
-            ctx.font = "30px Arial";
-            ctx.fillText("FINISH LINE!", 200, 200);
-        }
+        // Draw You
+        ctx.fillStyle = bird.dead ? "#c0392b" : "#f1c40f";
+        ctx.fillRect(50, bird.y, 30, 30);
     }
 
-    // Input
-    window.onkeydown = (e) => { if(e.code === 'Space') bird.vel = jump; };
-    canvas.ontouchstart = (e) => { e.preventDefault(); bird.vel = jump; };
+    // Jump Input
+    const triggerJump = () => { if (gameState === "PLAYING" && !bird.dead) bird.vel = jump; };
+    window.addEventListener('keydown', (e) => { if(e.code === 'Space') triggerJump(); });
+    canvas.addEventListener('touchstart', (e) => { e.preventDefault(); triggerJump(); });
 
     update();
 </script>
+
+<p style="color: white; font-size: 12px;">Host: Press "R" key to Restart Game for everyone.</p>
+
 </body>
 </html>
