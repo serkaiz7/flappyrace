@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy LAN Race (P2P)</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        body { margin: 0; background: #70c5ce; font-family: 'Courier New', Courier, monospace; overflow: hidden; text-align: center; }
+        canvas { background: #70c5ce; border: 4px solid #fff; display: block; margin: 10px auto; touch-action: none; }
+        #ui { color: white; padding: 10px; }
+        .btn { background: #e67e22; border: none; color: white; padding: 10px 20px; cursor: pointer; font-size: 16px; border-radius: 5px; }
+        #peer-id-display { font-weight: bold; color: #2c3e50; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <h2>FLAPPY RACE</h2>
+    <div id="setup">
+        <p>Your ID: <span id="peer-id-display">Connecting...</span></p>
+        <input type="text" id="join-id" placeholder="Enter Host ID">
+        <button class="btn" onclick="joinRoom()">Join Race</button>
+        <p><small>Give your ID to friends to host, or enter theirs to join.</small></p>
+    </div>
+</div>
+<canvas id="gameCanvas" width="600" height="400"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const peerIdDisplay = document.getElementById('peer-id-display');
+    const joinInput = document.getElementById('join-id');
+
+    let peer = new Peer();
+    let connections = [];
+    let isHost = false;
+    
+    // Game State
+    let bird = { y: 200, vel: 0, dist: 0, dead: false, color: 'yellow' };
+    let others = {}; // Store other players' data
+    let pipes = [];
+    const gravity = 0.4;
+    const jump = -6;
+
+    // 1. PeerJS Connection Handling
+    peer.on('open', (id) => {
+        peerIdDisplay.innerText = id;
+    });
+
+    // Hosting Logic
+    peer.on('connection', (conn) => {
+        isHost = true;
+        setupConn(conn);
+        // Generate pipes for everyone if first person joins
+        if (pipes.length === 0) generatePipes();
+    });
+
+    // Joining Logic
+    function joinRoom() {
+        const id = joinInput.value;
+        const conn = peer.connect(id);
+        setupConn(conn);
+    }
+
+    function setupConn(conn) {
+        conn.on('open', () => {
+            connections.push(conn);
+            document.getElementById('setup').style.display = 'none';
+            // If we join, we need the pipes from the host
+            if (pipes.length > 0) conn.send({type: 'map', pipes: pipes});
+        });
+
+        conn.on('data', (data) => {
+            if (data.type === 'update') {
+                others[data.id] = data;
+            } else if (data.type === 'map') {
+                pipes = data.pipes;
+                document.getElementById('setup').style.display = 'none';
+            }
+        });
+    }
+
+    function generatePipes() {
+        for (let i = 0; i < 100; i++) {
+            pipes.push({ x: 400 + (i * 250), h: Math.floor(Math.random() * 150) + 50 });
+        }
+        // Send map to all connected players
+        connections.forEach(c => c.send({type: 'map', pipes: pipes}));
+    }
+
+    // 2. Game Loop
+    function update() {
+        if (pipes.length > 0 && !bird.dead) {
+            bird.vel += gravity;
+            bird.y += bird.vel;
+            bird.dist += 3;
+
+            // Simple Collision
+            pipes.forEach(p => {
+                let px = p.x - bird.dist;
+                if (px < 50 && px > 10) {
+                    if (bird.y < p.h || bird.y > p.h + 120) bird.dead = true;
+                }
+            });
+            if (bird.y > 400 || bird.y < 0) bird.dead = true;
+
+            // Broadcast position
+            const packet = { type: 'update', id: peer.id, y: bird.y, dist: bird.dist, dead: bird.dead, color: 'cyan' };
+            connections.forEach(c => c.send(packet));
+        }
+        draw();
+        requestAnimationFrame(update);
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Draw Pipes
+        ctx.fillStyle = "#27ae60";
+        pipes.forEach(p => {
+            let px = p.x - bird.dist;
+            if (px > -50 && px < 600) {
+                ctx.fillRect(px, 0, 40, p.h);
+                ctx.fillRect(px, p.h + 120, 40, 400);
+            }
+        });
+
+        // Draw You
+        ctx.fillStyle = bird.dead ? "red" : "yellow";
+        ctx.fillRect(50, bird.y, 25, 25);
+
+        // Draw Others
+        Object.values(others).forEach(p => {
+            ctx.globalAlpha = 0.5;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(50 + (p.dist - bird.dist), p.y, 25, 25);
+            ctx.globalAlpha = 1.0;
+        });
+
+        if (bird.dist > 25000) { // Win at end of 100 pipes
+            ctx.fillStyle = "white";
+            ctx.font = "30px Arial";
+            ctx.fillText("FINISH LINE!", 200, 200);
+        }
+    }
+
+    // Input
+    window.onkeydown = (e) => { if(e.code === 'Space') bird.vel = jump; };
+    canvas.ontouchstart = (e) => { e.preventDefault(); bird.vel = jump; };
+
+    update();
+</script>
+</body>
+</html>
